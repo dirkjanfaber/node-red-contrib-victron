@@ -919,6 +919,7 @@ on it, the device gets no paths; if a warning says so, open the node, press
 Done and wire the output. Wiring or unwiring it sets the device up again, as
 after a reconnect: it leaves the GX for about a second and comes back online,
 or offline with "Start disconnected", whatever `msg.connected` set before.
+When its wires change otherwise, all nodes on it get the current state.
 
 PowerGuard writes the limits, and each write comes out on the PowerGuard
 output:

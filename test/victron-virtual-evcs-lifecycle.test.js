@@ -25,9 +25,14 @@ function mockBus () {
   }
 }
 
+// Node-RED's runtime events of the latest createNode
+let redEvents
+
 function createNode (persistLocation, config = CONFIG) {
   let Constructor
+  redEvents = new EventEmitter()
   const RED = {
+    events: redEvents,
     settings: { userDir: persistLocation, victronVirtual: { persistLocation } },
     httpAdmin: { get: jest.fn() },
     nodes: {
@@ -477,6 +482,46 @@ describe('PowerGuard output', () => {
 
       expect(node.wires).toEqual(newWires)
       expect(connection.end).toHaveBeenCalledTimes(setUpAgain ? 1 : 0)
+    })
+
+    // A node added in the same deploy only exists once the flows have started
+    test('sends the current state once the flows started when the PowerGuard output moves to other nodes', async () => {
+      const { node, iface } = await createDevice({ powerguard_consumption: true, outputs: 2, wires: [['next'], ['old']] })
+      iface['PowerGuard/Consumption/Active'] = 1
+      iface['PowerGuard/Consumption/Ac/Power'] = 3600
+
+      node.updateWires([['next'], ['new']])
+      expect(node.send).not.toHaveBeenCalled()
+      redEvents.emit('flows:started')
+
+      expect(dbus.createClient.mock.results[0].value.connection.end).not.toHaveBeenCalled()
+      expect(node.send.mock.calls).toEqual([[[null, {
+        topic: 'PowerGuard',
+        connected: true,
+        payload: { consumption: { active: true, power: 3600, current: { L1: -1 } } }
+      }]]])
+    })
+
+    test.each([
+      ['sends the state when a node is added to the PowerGuard output', [['next'], ['a', 'b']], 1],
+      ['sends nothing when only the order of the PowerGuard wires changes', [['next'], ['b', 'a']], 0]
+    ])('%s', async (name, newWires, sends) => {
+      const { node } = await createDevice({ powerguard_consumption: true, outputs: 2, wires: [['next'], ['a', 'b'].slice(0, sends ? 1 : 2)] })
+
+      node.updateWires(newWires)
+      redEvents.emit('flows:started')
+
+      expect(node.send).toHaveBeenCalledTimes(sends)
+    })
+
+    test('sends nothing for a moved PowerGuard wire while the device is being set up again', async () => {
+      const { node } = await createDevice({ powerguard_consumption: true, outputs: 2, wires: [['next'], ['old']] })
+
+      dbus.createClient.mock.results[0].value.connection.emit('end')
+      node.updateWires([['next'], ['new']])
+      redEvents.emit('flows:started')
+
+      expect(node.send).not.toHaveBeenCalled()
     })
 
     test('does not set up a device again when its outputs do not match its options', async () => {

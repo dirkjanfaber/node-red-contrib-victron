@@ -226,16 +226,20 @@ module.exports = function (RED) {
     // PowerGuard gets the last output. Without it, or without wires on it, the flow never gets the
     // limits, so PowerGuard must not see the device as controllable. A "Modified Nodes" deploy only
     // rewires a node whose wires changed, so set the device up again when that output gains or
-    // loses them.
+    // loses them. When its wires change otherwise, send the current state to its nodes.
     const powerGuardEnabled = deviceModules[config.device]?.powerGuardDirections?.some(direction => config[`powerguard_${direction}`])
     const powerGuardOutput = Number(config.outputs) - 1
     const hasPowerGuardOutput = powerGuardEnabled && Number(config.outputs) === editorOutputCount(config, deviceModules[config.device])
     const powerGuardOutputWired = () => hasPowerGuardOutput && node.wires?.[powerGuardOutput]?.length > 0
     const updateWires = node.updateWires
+    const powerGuardTargets = () => [...(node.wires?.[powerGuardOutput] ?? [])].sort().join()
     node.updateWires = function (wires) {
       const wasWired = powerGuardOutputWired()
+      const oldTargets = powerGuardTargets()
       updateWires.call(node, wires)
       if (powerGuardOutputWired() !== wasWired) node.bus?.connection.end()
+      // A node added in the same deploy only exists once the flows have started
+      else if (powerGuardTargets() !== oldTargets) RED.events.once('flows:started', () => node.sendPowerGuardState?.())
     }
 
     const { applyInput } = createDebouncedSetters(node, debounce, DEBOUNCE_DELAY_MS)
@@ -461,6 +465,8 @@ module.exports = function (RED) {
           return
         }
         retrying = true
+        // Until the new setup, there is no device to send the PowerGuard state of
+        node.sendPowerGuardState = null
         new Promise(resolve => setTimeout(resolve, 1000)).then(() => {
           if (node._closed) return
           debug('Retrying DBus connection...')
@@ -846,6 +852,7 @@ module.exports = function (RED) {
 
         node.stopDeviceTimer = deviceModule?.startTimer?.({ node, instance: iface, config }) ?? null
 
+        node.sendPowerGuardState = powerGuardUsable ? sendPowerGuardState : null
         node.setPresence = makeSetPresence(node, text, iface, (instance, connected) => {
           deviceModule?.onPresenceChange?.(instance, connected)
           // Like a new setup, a device that goes offline or comes back has no limits
