@@ -9,7 +9,22 @@ const { requestServiceName, WAITING_FOR_NAME_STATUS, waitingForNameWarning } = r
  * @returns {Function} setPresence(connected, onDone)
  */
 function makeSetPresence (node, text, iface, onPresenceChange) {
-  return function setPresence (connected, onDone) {
+  // The flow can ask again before D-Bus has answered; apply the last request once the change in
+  // progress ends
+  let changing = false
+  let wanted
+  function setPresence (connected, onDone) {
+    wanted = connected
+    if (changing) return onDone()
+    changing = true
+    changePresence(connected, () => {
+      changing = false
+      onDone()
+      if (wanted !== connected) setPresence(wanted, () => {})
+    })
+  }
+
+  function changePresence (connected, onDone) {
     const statusText = `${text} (${iface.DeviceInstance})`
     if (connected && !node.presenceConnected) {
       let finished = false
@@ -42,7 +57,9 @@ function makeSetPresence (node, text, iface, onPresenceChange) {
     } else if (!connected && node.presenceConnected) {
       if (node.cancelNameWait) node.cancelNameWait()
       node.bus.releaseName(node.serviceName, (err) => {
-        if (!err) {
+        // After close the node stays online, so a queued request to come back does nothing and
+        // leaves the name to the next deploy's node
+        if (!err && !node._closed) {
           node.presenceConnected = false
           node.waitingForName = false
           onPresenceChange?.(iface, false)
@@ -54,6 +71,22 @@ function makeSetPresence (node, text, iface, onPresenceChange) {
       onDone()
     }
   }
+
+  return setPresence
 }
 
-module.exports = { makeSetPresence }
+/**
+ * The output count the editor saves for a device type with one output of its own: the
+ * passthrough, then the S2 and the PowerGuard output when enabled (outputRoles() in
+ * victron-virtual-functions.js). With another count it is not clear which output is which.
+ * @param {object} config - Node config
+ * @param {object} deviceModule - Device type module
+ * @returns {number}
+ */
+function editorOutputCount (config, deviceModule) {
+  const s2 = deviceModule.supportsS2 && config.enable_s2support
+  const powerGuard = deviceModule.powerGuardDirections?.some(direction => config[`powerguard_${direction}`])
+  return 1 + (s2 ? 1 : 0) + (powerGuard ? 1 : 0)
+}
+
+module.exports = { makeSetPresence, editorOutputCount }
